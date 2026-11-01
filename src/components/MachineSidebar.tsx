@@ -10,6 +10,7 @@ import { useInstallPrompt } from "../lib/install.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { AgentSidebar } from "./AgentSidebar.tsx";
 import { BotsLauncher } from "./BotsView.tsx";
+import { CanvasLauncher } from "./CanvasView.tsx";
 import { DshPortalLauncher } from "./DshPortal.tsx";
 import { SidebarActivityProvider, type SidebarActivity } from "../lib/sidebarActivity.tsx";
 import { UsageMeters } from "./UsageMeters.tsx";
@@ -44,6 +45,7 @@ export function MachineSidebar(props: Props) {
       <p className={loadingWords === null ? "visually-hidden" : "tree-state"} role="status">{loadingWords}</p>
     </div>
     <AgentSidebar machines={props.machines} selectedMachineId={props.selectedMachineId} selectedPaneId={props.selectedPaneId} stateWord={(machine) => t(STATE_WORD[machine.state])} onSelect={props.onSelect} />
+    <CanvasLauncher />
     {!props.watching && <BotsLauncher />}
     {!props.watching && <DshPortalLauncher />}
     <footer className="sidebar-footer">

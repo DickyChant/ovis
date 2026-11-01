@@ -1123,6 +1123,15 @@ async function route(url: URL, method: string, init: RequestInit | undefined, in
     // These demo fixtures have no native Grok/Agy lifecycle: omit optional activity.
     return json({ source, turns: chat.turns, metadata: chat.metadata, cursor: null });
   }
+  // herdr's text of a pane (the canvas's previews): a demo pane's chat as an agent's screen would show it
+  if (path === "/api/pane/read") {
+    if (!paneId) return error("missing_pane_id", "pane_id query parameter is required", 400);
+    const key = keyOfPane.get(paneId);
+    const turns = key ? chats.get(key)?.turns ?? [] : [];
+    const text = turns.flatMap((turn) => turn.parts.flatMap((part) => part.kind === "text" ? [`${turn.role === "user" ? "› " : ""}${part.text}`] : [])).join("\n\n") || "release $ ";
+    const workspace = readRoster()[0]?.snapshot?.panes.find((pane) => pane.pane_id === paneId);
+    return json({ read: { pane_id: paneId, workspace_id: workspace?.workspace_id ?? "", tab_id: workspace?.tab_id ?? "", format: "text", source: query.get("source") ?? "recent", revision: 1, text, truncated: false } });
+  }
   if (path === "/api/pane/plan") {
     if (method !== "GET") return error("method_not_allowed", "use GET", 400);
     if (!paneId) return error("missing_pane_id", "pane_id query parameter is required", 400);
