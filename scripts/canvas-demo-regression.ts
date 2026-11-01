@@ -16,7 +16,7 @@ const evidence = process.env["UI_EVIDENCE_DIR"];
 const openCanvas = async (page: Page) => {
   await page.getByRole("link", { name: "Canvas", exact: true }).click();
   await page.locator(".canvas-view").waitFor();
-  await page.locator(".canvas-frame").first().waitFor();
+  await page.locator(".canvas-frame:visible").first().waitFor();
 };
 
 try {
@@ -61,8 +61,30 @@ try {
           // the cards on screen read their last lines
           await page.waitForFunction(() => [...document.querySelectorAll(".canvas-card.is-pane .canvas-preview")].some((pre) => (pre.textContent ?? "").trim().length > 0), undefined, { timeout: 15000 });
 
-          // drag a frame by its header: it moves, and stays there after a reload
+          // until something is moved, the layout follows the screen: a narrower window lays it out again and still shows it all
+          const inside = async (what: string) => {
+            const view = (await page.locator(".canvas-board").boundingBox())!;
+            for (const one of await page.locator(".canvas-frame").all()) {
+              const box = (await one.boundingBox())!;
+              assert.ok(box.x >= view.x - 1 && box.y >= view.y - 1 && box.x + box.width <= view.x + view.width + 1 && box.y + box.height <= view.y + view.height + 1, `${what} shows every frame`);
+            }
+          };
+          await inside("the first look");
+          // the board at its new width, and two frames drawn since: the layout has followed it
+          const resized = async (width: number) => {
+            const board = await page.evaluate(() => document.querySelector(".canvas-board")!.clientWidth);
+            await page.setViewportSize({ width, height: 900 });
+            await page.waitForFunction((was) => document.querySelector(".canvas-board")!.clientWidth !== was, board);
+            await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          };
+          await resized(1200);
+          await inside("a narrower window");
+          await resized(1440);
+
+          // drag a frame by its header: it moves, the others stay put, and it stays there after a reload
           const frame = page.locator(".canvas-frame.is-workspace").first();
+          const other = page.locator(".canvas-frame.is-workspace").last();
+          const otherBefore = (await other.boundingBox())!;
           const label = await frame.locator(".canvas-frame-head").textContent();
           const before = (await frame.boundingBox())!;
           const head = (await frame.locator(".canvas-frame-head").boundingBox())!;
@@ -72,6 +94,8 @@ try {
           await page.mouse.up();
           const after = (await frame.boundingBox())!;
           assert.ok(after.x - before.x > 60 && after.y - before.y > 40, `the frame moved (${before.x},${before.y} → ${after.x},${after.y})`);
+          const otherAfter = (await other.boundingBox())!;
+          assert.ok(Math.abs(otherAfter.x - otherBefore.x) < 2 && Math.abs(otherAfter.y - otherBefore.y) < 2, "the other frames stay where they were");
           // a pan of the board moves everything together
           const board = (await page.locator(".canvas-board").boundingBox())!;
           await page.mouse.move(board.x + board.width - 30, board.y + board.height - 30);
@@ -98,10 +122,7 @@ try {
           await page.getByRole("button", { name: "Zoom the canvas in" }).click();
           assert.notEqual(await zoom.textContent(), z0, "zoomed in");
           await page.getByRole("button", { name: "Fit everything" }).click();
-          for (const card of await page.locator(".canvas-frame").all()) {
-            const box = (await card.boundingBox())!, view = (await page.locator(".canvas-board").boundingBox())!;
-            assert.ok(box.x >= view.x - 1 && box.y >= view.y - 1 && box.x + box.width <= view.x + view.width + 1 && box.y + box.height <= view.y + view.height + 1, "Fit everything shows every frame");
-          }
+          await inside("Fit everything");
           await page.getByRole("button", { name: "Reset layout" }).click();
           assert.equal(await page.evaluate(() => localStorage.getItem("ovis:canvas")), JSON.stringify({ frames: {}, view: null }), "Reset layout forgets every place");
 
@@ -132,6 +153,13 @@ try {
         await openCanvas(page);
         // the drawer closes itself when the canvas opens
         await page.waitForFunction(() => { const drawer = document.querySelector("aside"); return drawer === null || drawer.getBoundingClientRect().right <= 1; });
+        // a phone gets one column that scrolls, as a page does: no board to pan, every pane a card
+        await page.locator(".canvas-list").waitFor();
+        assert.equal(await page.locator(".canvas-board").isHidden(), true, "no board on a phone");
+        assert.equal(await page.getByRole("button", { name: "Fit everything" }).count(), 0, "no zoom tools on a phone");
+        const phonePanes = await page.evaluate(async () => ((await (await fetch("/api/machines")).json()) as { machines: { snapshot: { panes: unknown[] } | null }[] }).machines.reduce((sum, m) => sum + (m.snapshot?.panes.length ?? 0), 0));
+        assert.equal(await page.locator(".canvas-list .canvas-card.is-pane").count(), phonePanes, `every pane a card (${await page.locator(".canvas-list .canvas-card.is-pane").count()} of ${phonePanes})`);
+        await page.waitForFunction(() => [...document.querySelectorAll(".canvas-list .canvas-preview")].some((pre) => (pre.textContent ?? "").trim().length > 0), undefined, { timeout: 15000 });
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "no sideways scroll on a phone");
         if (evidence) await page.screenshot({ path: join(evidence, "canvas-phone.png") });
         console.log("ok canvas phone");

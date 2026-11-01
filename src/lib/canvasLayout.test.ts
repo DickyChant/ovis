@@ -16,7 +16,22 @@ function machine(id: string, panes: ReturnType<typeof pane>[], workspaces = [...
 const overlaps = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
 describe("canvas layout", () => {
-  it("puts each workspace in a frame inside its PC's box, PCs one under another, nothing overlapping", () => {
+  it("follows the screen's shape: PCs side by side on a wide screen, one under another on a tall one", () => {
+    const machines = [machine("local", [pane("p1", "w1", "t1"), pane("p2", "w2", "t2")]), machine("vm", [pane("q1", "x1", "u1"), pane("q2", "x2", "u2")])];
+    const wide = layoutCanvas(machines, null, {}, { w: 2400, h: 700 });
+    const tall = layoutCanvas(machines, null, {}, { w: 700, h: 2400 });
+    expect(wide.bounds!.w / wide.bounds!.h).toBeGreaterThan(1.5);
+    expect(tall.bounds!.h / tall.bounds!.w).toBeGreaterThan(1.5);
+    const [a, b] = tall.machines;
+    expect(b!.rect.y).toBeGreaterThanOrEqual(a!.rect.y + a!.rect.h);
+    // shown larger than the old fixed rows would be on either screen
+    for (const [model, w, h] of [[wide, 2400, 700], [tall, 700, 2400]] as const) {
+      expect(fitView(model.bounds, w, h).z).toBeGreaterThan(0.5);
+      for (const x of model.machines) for (const y of model.machines) if (x !== y) expect(overlaps(x.rect, y.rect)).toBe(false);
+    }
+  });
+
+  it("puts each workspace in a frame inside its PC's box, nothing overlapping", () => {
     const model = layoutCanvas([
       machine("local", [pane("p1", "w1", "t1"), pane("p2", "w1", "t2"), pane("p3", "w2", "t3")]),
       machine("vm", [pane("q1", "x1", "u1")]),

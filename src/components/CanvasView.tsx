@@ -19,6 +19,8 @@ const PREVIEW_EVERY_MS = 4000;
 const PREVIEW_MIN_ZOOM = 0.35;
 /** How far a press may move before it is a drag and not a click. */
 const DRAG_SLOP = 4;
+/** Below this width the canvas is one column of cards that scrolls, as a page does on a phone. */
+const LIST_BELOW = 800;
 
 /** `watching`: a watch-only device, which sees no Bots here, as it has no Bots page */
 interface Props { machines: Machine[]; watching: boolean; onOpenPane(machineId: string, paneId: string): void; onClose(): void }
@@ -29,6 +31,9 @@ interface Props { machines: Machine[]; watching: boolean; onOpenPane(machineId: 
  * and opens a pane in the usual pane view. A frame's place and the view are this device's own.
  * Follows OpenCove's infinite canvas of agent terminals, with read-only previews instead of
  * live terminals: a dozen attached terminals at once would be the browser's whole budget.
+ * It adapts to the screen as a responsive page does: until something is moved, the layout and
+ * the view follow the board's size (wide rows on a wide screen, a column on a tall one), and
+ * below LIST_BELOW it is a plain column of the same frames and cards, with no pan or zoom.
  */
 export function CanvasView({ machines, watching, onOpenPane, onClose }: Props) {
   const t = useT();
@@ -38,25 +43,33 @@ export function CanvasView({ machines, watching, onOpenPane, onClose }: Props) {
   const [bots, setBots] = useState<BotDirectory | null>(null);
   const [previews, setPreviews] = useState<ReadonlyMap<string, string>>(() => new Map());
   const viewport = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ w: 0, h: 0 });
 
   const frames = useMemo(() => moving ? { ...saved.frames, [moving.key]: moving.at } : saved.frames, [saved.frames, moving]);
-  const model = useMemo(() => layoutCanvas(machines, bots, frames), [machines, bots, frames]);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  // the page's width says board or list: the board is hidden as a list, and measures nothing then
+  const page = useRef<HTMLElement>(null);
+  const [pageWidth, setPageWidth] = useState(0);
+  const list = pageWidth > 0 && pageWidth < LIST_BELOW;
+  const model = useMemo(() => layoutCanvas(machines, bots, frames, size.w > 0 && size.h > 0 ? size : undefined), [machines, bots, frames, size]);
 
   useLayoutEffect(() => {
     const element = viewport.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => setSize({ w: element.clientWidth, h: element.clientHeight }));
+    const section = page.current!;
+    const measure = () => {
+      setPageWidth(section.clientWidth);
+      // a hidden board keeps the size it had, for when it is shown again
+      if (element.clientWidth > 0 && element.clientHeight > 0) setSize({ w: element.clientWidth, h: element.clientHeight });
+    };
+    const observer = new ResizeObserver(measure);
     observer.observe(element);
-    setSize({ w: element.clientWidth, h: element.clientHeight });
+    observer.observe(section);
+    measure();
     return () => observer.disconnect();
   }, []);
-  // the first look fits everything, once the roster is in; after that the view stays where it was left,
-  // so a frame moved or a PC that comes back never moves the board under the pointer
+  // no view of the user's own (null): the view follows the screen and fits everything, again on
+  // every resize or roster change; a pan or a zoom makes it theirs, and Fit everything follows again
   const shown = view ?? fitView(model.bounds, size.w, size.h);
-  useEffect(() => {
-    if (view === null && model.bounds !== null && size.w > 0 && size.h > 0) setView(fitView(model.bounds, size.w, size.h));
-  }, [view, model.bounds, size.w, size.h]);
   const remember = useCallback((next: { frames?: Record<string, Point>; view?: View | null }) => {
     setSaved((current) => {
       const state = { frames: next.frames ?? current.frames, view: next.view === undefined ? current.view : next.view };
@@ -86,7 +99,21 @@ export function CanvasView({ machines, watching, onOpenPane, onClose }: Props) {
     return () => { abort.abort(); clearTimeout(timer); };
   }, [watching]);
 
-  usePreviews(model, shown, size, setPreviews);
+  // the cards a list shows on screen, as the browser sees them scroll by
+  const [seen, setSeen] = useState<ReadonlySet<string>>(() => new Set());
+  const listElement = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const root = listElement.current;
+    if (!list || !root) return;
+    const observer = new IntersectionObserver((changes) => setSeen((current) => {
+      const next = new Set(current);
+      for (const change of changes) { const key = (change.target as HTMLElement).dataset["key"]; if (key) { if (change.isIntersecting) next.add(key); else next.delete(key); } }
+      return next;
+    }), { root });
+    for (const card of root.querySelectorAll("[data-key]")) observer.observe(card);
+    return () => observer.disconnect();
+  }, [list, model]);
+  usePreviews(model, (card) => list ? seen.has(card.key) : shown.z >= PREVIEW_MIN_ZOOM && onScreen(card.rect, shown, size.w, size.h), setPreviews);
 
   // ---- panning and zooming the board ----
   const pan = useRef<{ id: number; from: Point; view: View; moved: boolean } | null>(null);
@@ -121,15 +148,20 @@ export function CanvasView({ machines, watching, onOpenPane, onClose }: Props) {
     return () => element.removeEventListener("wheel", onWheel);
   }, [model.bounds]);
   const zoomBy = (factor: number) => setView(zoomAt(shown, factor, { x: size.w / 2, y: size.h / 2 }));
-  const fit = () => setView(fitView(model.bounds, size.w, size.h));
+  const fit = () => { setView(null); remember({ view: null }); };
   const resetLayout = () => { remember({ frames: {}, view: null }); setView(null); };
+  // the first frame moved pins every frame where the screen had put it, and the view where it is,
+  // so the rest stays put instead of being laid out again around it
+  const pinned = () => Object.keys(saved.frames).length > 0 ? saved.frames
+    : Object.fromEntries(model.machines.flatMap((box) => box.frames.map((frame) => [frame.key, { x: frame.rect.x, y: frame.rect.y }])));
+  const pin = () => { if (view === null) setView(shown); const frames = pinned(); if (frames !== saved.frames) remember({ frames }); return frames; };
 
   // ---- moving a frame by its header ----
-  const drag = useRef<{ id: number; key: string; from: Point; origin: Point; moved: boolean } | null>(null);
+  const drag = useRef<{ id: number; key: string; from: Point; origin: Point; moved: boolean; frames: Record<string, Point> } | null>(null);
   const onFrameDown = (event: ReactPointerEvent<HTMLElement>, key: string, rect: Rect) => {
     if (event.button !== 0) return;
     event.stopPropagation();
-    drag.current = { id: event.pointerId, key, from: { x: event.clientX, y: event.clientY }, origin: { x: rect.x, y: rect.y }, moved: false };
+    drag.current = { id: event.pointerId, key, from: { x: event.clientX, y: event.clientY }, origin: { x: rect.x, y: rect.y }, moved: false, frames: saved.frames };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const onFrameMove = (event: ReactPointerEvent<HTMLElement>) => {
@@ -137,6 +169,7 @@ export function CanvasView({ machines, watching, onOpenPane, onClose }: Props) {
     if (!d || d.id !== event.pointerId) return;
     const dx = event.clientX - d.from.x, dy = event.clientY - d.from.y;
     if (!d.moved && Math.hypot(dx, dy) < DRAG_SLOP) return;
+    if (!d.moved) d.frames = pin();
     d.moved = true;
     setMoving({ key: d.key, at: { x: Math.round(d.origin.x + dx / shown.z), y: Math.round(d.origin.y + dy / shown.z) } });
   };
@@ -144,7 +177,7 @@ export function CanvasView({ machines, watching, onOpenPane, onClose }: Props) {
     const d = drag.current;
     if (!d || d.id !== event.pointerId) return;
     drag.current = null;
-    if (d.moved && moving) remember({ frames: { ...saved.frames, [moving.key]: moving.at } });
+    if (d.moved && moving) remember({ frames: { ...d.frames, [moving.key]: moving.at } });
     setMoving(null);
   };
   // the keyboard moves a focused frame header with the arrows, 24 units a press
@@ -152,7 +185,7 @@ export function CanvasView({ machines, watching, onOpenPane, onClose }: Props) {
     const step = { ArrowLeft: [-24, 0], ArrowRight: [24, 0], ArrowUp: [0, -24], ArrowDown: [0, 24] }[event.key];
     if (!step) return;
     event.preventDefault();
-    remember({ frames: { ...saved.frames, [key]: { x: rect.x + step[0]!, y: rect.y + step[1]! } } });
+    remember({ frames: { ...pin(), [key]: { x: rect.x + step[0]!, y: rect.y + step[1]! } } });
   };
 
   const openBot = (card: Extract<CardModel, { kind: "bot" }>) => {
@@ -165,20 +198,22 @@ export function CanvasView({ machines, watching, onOpenPane, onClose }: Props) {
   const live = (machine: Machine) => machine.state === "connected";
   const empty = model.machines.every((box) => box.frames.length === 0);
 
-  return <section className="canvas-view" role="main" aria-label={t("Canvas")}>
+  return <section ref={page} className="canvas-view" role="main" aria-label={t("Canvas")}>
     <header className="canvas-tools">
       <h2 className="canvas-title"><LayoutDashboard aria-hidden="true" />{t("Canvas")}</h2>
-      <span className="canvas-hint">{t("Drag a frame by its name. Scroll to pan, Ctrl+scroll to zoom.")}</span>
+      <span className="canvas-hint">{!list && t("Drag a frame by its name. Scroll to pan, Ctrl+scroll to zoom.")}</span>
       <div className="canvas-actions">
+        {!list && <>
         <button type="button" className="icon-button" aria-label={t("Zoom the canvas out")} title={t("Zoom the canvas out")} onClick={() => zoomBy(1 / 1.2)}><ZoomOut aria-hidden="true" /></button>
         <span className="canvas-zoom" aria-live="polite">{Math.round(shown.z * 100)}%</span>
         <button type="button" className="icon-button" aria-label={t("Zoom the canvas in")} title={t("Zoom the canvas in")} onClick={() => zoomBy(1.2)}><ZoomIn aria-hidden="true" /></button>
         <button type="button" className="icon-button" aria-label={t("Fit everything")} title={t("Fit everything")} onClick={fit}><Scan aria-hidden="true" /></button>
         <button type="button" className="icon-button" aria-label={t("Reset layout")} title={t("Reset layout")} onClick={resetLayout}><RotateCcw aria-hidden="true" /></button>
+        </>}
         <button type="button" className="icon-button" aria-label={t("Close canvas")} title={t("Close canvas")} onClick={onClose}><X aria-hidden="true" /></button>
       </div>
     </header>
-    <div ref={viewport} className={`canvas-board${pan.current?.moved ? " is-panning" : ""}`} onPointerDown={onBoardDown} onPointerMove={onBoardMove} onPointerUp={onBoardUp} onPointerCancel={onBoardUp}>
+    <div ref={viewport} className={`canvas-board${pan.current?.moved ? " is-panning" : ""}`} hidden={list} onPointerDown={onBoardDown} onPointerMove={onBoardMove} onPointerUp={onBoardUp} onPointerCancel={onBoardUp}>
       {empty && <p className="canvas-empty">{machines.length === 0 ? t("Waiting for your PCs…") : t("No workspaces to show yet.")}</p>}
       <div className="canvas-world" style={{ transform: `translate(${shown.x}px, ${shown.y}px) scale(${shown.z})` }}>
         {model.machines.map(({ machine, rect }) => <div key={machine.id} className={`canvas-machine${live(machine) ? "" : " is-away"}`} style={place(rect)}>
@@ -206,6 +241,20 @@ export function CanvasView({ machines, watching, onOpenPane, onClose }: Props) {
         </div>))}
       </div>
     </div>
+    {list && <div ref={listElement} className="canvas-list">
+      {empty && <p className="canvas-empty">{machines.length === 0 ? t("Waiting for your PCs…") : t("No workspaces to show yet.")}</p>}
+      {model.machines.filter((box) => box.frames.length > 0).map(({ machine, frames: shownFrames }) => <section key={machine.id} className={`canvas-list-machine${live(machine) ? "" : " is-away"}`} aria-label={machine.name}>
+        <h3 className="canvas-machine-name">{machine.name}{!live(machine) && <span className="canvas-machine-state">{machine.state}</span>}</h3>
+        {shownFrames.map((frame) => <section key={frame.key} className={`canvas-frame is-${frame.kind}`} aria-label={frame.label}>
+          <h4 className="canvas-frame-head">{frame.kind === "bots" && <Bot aria-hidden="true" />}<span>{frame.label}</span></h4>
+          <div className="canvas-list-cards">
+            {frame.cards.map((card) => card.kind === "pane"
+              ? <PaneCard key={card.key} card={card} preview={previews.get(card.key)} online={live(machine)} onOpen={() => onOpenPane(machine.id, card.pane.pane_id)} />
+              : <BotCard key={card.key} card={card} directory={bots} words={botWords} onOpen={() => openBot(card)} />)}
+          </div>
+        </section>)}
+      </section>)}
+    </div>}
   </section>;
 }
 
@@ -213,13 +262,13 @@ const place = (rect: Rect) => ({ left: rect.x, top: rect.y, width: rect.w, heigh
 const inFrame = (rect: Rect, origin: Rect) => ({ left: rect.x - origin.x, top: rect.y - origin.y, width: rect.w, height: rect.h });
 const centre = (rect: Rect): Point => ({ x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 });
 
-function PaneCard({ card, preview, online, onOpen, origin }: { card: Extract<CardModel, { kind: "pane" }>; preview: string | undefined; online: boolean; onOpen(): void; origin: Rect }) {
+function PaneCard({ card, preview, online, onOpen, origin }: { card: Extract<CardModel, { kind: "pane" }>; preview: string | undefined; online: boolean; onOpen(): void; origin?: Rect }) {
   const t = useT();
   const { pane } = card;
   const title = pane.label?.trim() || pane.title?.trim() || displayPaneTitle(pane);
   const role = pane.display_agent?.match(/^(agent|reviewer)(?=\s|$)/)?.[1];
   const progress = typeof pane.tokens?.progress === "string" ? pane.tokens.progress : null;
-  return <button type="button" className={`canvas-card is-pane is-${pane.agent_status}`} style={inFrame(card.rect, origin)} onClick={onOpen} title={t("Open {name}", { name: title })}>
+  return <button type="button" className={`canvas-card is-pane is-${pane.agent_status}`} data-key={card.key} style={origin && inFrame(card.rect, origin)} onClick={onOpen} title={t("Open {name}", { name: title })}>
     <span className="canvas-card-head">
       {pane.agent && hasAgentMark(pane.agent) && <AgentMark agent={pane.agent} size={16} />}
       <span className="canvas-card-title">{title}</span>
@@ -231,29 +280,30 @@ function PaneCard({ card, preview, online, onOpen, origin }: { card: Extract<Car
   </button>;
 }
 
-function BotCard({ card, directory, words, onOpen, origin }: { card: Extract<CardModel, { kind: "bot" }>; directory: BotDirectory | null; words: Record<BotStatus, string>; onOpen(): void; origin: Rect }) {
+function BotCard({ card, directory, words, onOpen, origin }: { card: Extract<CardModel, { kind: "bot" }>; directory: BotDirectory | null; words: Record<BotStatus, string>; onOpen(): void; origin?: Rect }) {
   const bot = directory?.bots.find((candidate) => candidate.id === card.botId);
   if (!bot) return null;
   const status = directory?.state === "online" ? bot.status : "unknown";
-  return <button type="button" className={`canvas-card is-bot is-${status}`} style={inFrame(card.rect, origin)} onClick={onOpen} title={bot.role}>
+  return <button type="button" className={`canvas-card is-bot is-${status}`} style={origin && inFrame(card.rect, origin)} onClick={onOpen} title={bot.role}>
     <span className="canvas-card-head"><Bot aria-hidden="true" /><span className="canvas-card-title">{bot.name}</span></span>
     <span className="canvas-card-sub">{words[status]}</span>
   </button>;
 }
 
-/** Reads the last lines of the pane cards on screen, a few at a time, while the page is visible. */
-function usePreviews(model: CanvasModel, view: View, size: { w: number; h: number }, set: (update: (current: ReadonlyMap<string, string>) => ReadonlyMap<string, string>) => void) {
-  const latest = useRef({ model, view, size });
-  latest.current = { model, view, size };
+type PaneCardModel = Extract<CardModel, { kind: "pane" }>;
+/** Reads the last lines of the pane cards on screen (`shows`), a few at a time, while the page is visible. */
+function usePreviews(model: CanvasModel, shows: (card: PaneCardModel) => boolean, set: (update: (current: ReadonlyMap<string, string>) => ReadonlyMap<string, string>) => void) {
+  const latest = useRef({ model, shows });
+  latest.current = { model, shows };
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
-      const { model: m, view: v, size: s } = latest.current;
+      const { model: m, shows: wanted } = latest.current;
       let read = 0;
-      if (document.visibilityState === "visible" && v.z >= PREVIEW_MIN_ZOOM) {
+      if (document.visibilityState === "visible") {
         const cards = m.machines.filter((box) => box.machine.state === "connected").flatMap((box) => box.frames.flatMap((frame) => frame.cards))
-          .filter((card): card is Extract<CardModel, { kind: "pane" }> => card.kind === "pane" && onScreen(card.rect, v, s.w, s.h)).slice(0, 24);
+          .filter((card): card is PaneCardModel => card.kind === "pane" && wanted(card)).slice(0, 24);
         read = cards.length;
         for (let at = 0; at < cards.length && !stopped; at += 3) {
           const read = await Promise.all(cards.slice(at, at + 3).map(async (card) => {
