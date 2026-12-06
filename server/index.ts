@@ -1,5 +1,6 @@
 import "./adopt-legacy-env.ts";
 import { BotsService } from "./bots.ts";
+import { PaseoService } from "./paseo.ts";
 import { BotChatService, readBotBridgeToken } from "./bot-chat.ts";
 import { handleWorkspaceRequest } from "./workspace-routes.ts";
 import { connectionData, createCore, type SocketData } from "./core/index.ts";
@@ -142,6 +143,7 @@ export function createServer(
     usage?: UsageService;
     /** Optional local DSH integration. Tests supply their own fixture source. */
     bots?: BotsService;
+    paseo?: PaseoService;
     botChat?: BotChatService;
     /** Tests supply an isolated proxy service, never a user's configured instance. */
     cliProxy?: CLIProxyService;
@@ -205,6 +207,7 @@ export function createServer(
   const cliProxyRoutes = new CLIProxyRoutes(cliProxy);
   const usageLogin = options.usageLogin ?? new UsageLoginService();
   const bots = options.bots ?? new BotsService();
+  const paseo = options.paseo ?? new PaseoService({ url: "" });
   const botChat = options.botChat ?? new BotChatService();
   const usage = options.usage ?? new UsageService(undefined, undefined, (refresh) => cliProxy.report(refresh));
   const voice = options.voice ?? new VoiceService({ stateDir: options.stateDir ?? defaultStateDir(), env: process.env, fetch });
@@ -430,6 +433,7 @@ export function createServer(
       if (pathname === "/api/seen") { setRequestRoute(pathname); return handleSeenRequest(request, seen); }
 
       if (pathname === "/api/bots") { setRequestRoute(pathname); return bots.handle(request); }
+      if (pathname === "/api/paseo") { setRequestRoute(pathname); return paseo.handle(request); }
       if (pathname.startsWith("/api/bots/")) {
         setRequestRoute("/api/bots/:action");
         return botChat.handle(request, pairedDevice ? (close) => devices.onRevoke(pairedDevice.id, close) : undefined);
@@ -607,7 +611,7 @@ if (import.meta.main) {
   const portal = new PortalService({ stateDir: defaultStateDir() });
   let instance: ReturnType<typeof createServer>;
   try {
-    instance = createServer({ updates, herdrUpdate: new HerdrUpdater(), portal, telemetry, botChat: new BotChatService({ url: process.env["OVIS_DSH_URL"], token: readBotBridgeToken(process.env["HERDR_DSH_TOKEN_FILE"]) }), bots: new BotsService({ url: process.env["OVIS_DSH_URL"], publicUrl: process.env["OVIS_DSH_PUBLIC_URL"] }), registerBridge: true, herdrProfiles: readHerdrProfiles, shellAgents: new ShellAgentLocator() });
+    instance = createServer({ updates, herdrUpdate: new HerdrUpdater(), portal, telemetry, botChat: new BotChatService({ url: process.env["OVIS_DSH_URL"], token: readBotBridgeToken(process.env["HERDR_DSH_TOKEN_FILE"]) }), bots: new BotsService({ url: process.env["OVIS_DSH_URL"], publicUrl: process.env["OVIS_DSH_PUBLIC_URL"] }), paseo: new PaseoService({ url: process.env["OVIS_PASEO_URL"] }), registerBridge: true, herdrProfiles: readHerdrProfiles, shellAgents: new ShellAgentLocator() });
   } catch (err) {
     const { code, syscall } = err as { code?: string; syscall?: string };
     // only the bind itself: a permission error reading a state file keeps its own message and path

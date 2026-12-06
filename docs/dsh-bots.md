@@ -158,3 +158,11 @@ All new routes (`upload`, `download`, `approvals`, `answer`) retain full Ovis ac
 mutation origin/header checks and fixed local bridge credentials. Watch devices have
 no access. A fully paired device can decide approvals under its existing Ovis authority.
 The read-only directory contract remains version 1.
+
+## Embedded Paseo workspace
+
+Open Paseo in the Ovis sidebar shows this PC's Paseo web UI in the same kind of isolated frame.
+The server checks `OVIS_PASEO_URL` (default `http://127.0.0.1:6767`, Paseo's own default; set it
+empty to hide the content) and gives the browser only that origin. Paseo keeps its own access
+rules; Ovis forwards no credentials. The same-host, HTTPS and remote-device rules as for the DSH
+frame apply.

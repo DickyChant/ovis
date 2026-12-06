@@ -983,6 +983,7 @@ async function route(url: URL, method: string, init: RequestInit | undefined, in
   if (path === "/api/connection-diagnostics") return new Response(null, { status: 204 });
   // the demo is one browser: a finish read here is kept in its own storage, with no other browser to tell
   if (path === "/api/bots") return json(demoBots(), 200, { "cache-control": "no-store" });
+  if (path === "/api/paseo") return json({ version: 1, state: "not_configured", openUrl: null }, 200, { "cache-control": "no-store" });
   if (path === "/api/seen") return method === "POST" ? new Response(null, { status: 204 }) : json({ finishes: [] }, 200, { "cache-control": "no-store" });
   if (path === "/api/telemetry") return json({ error: { code: "not_found", message: "This server sends no telemetry" } }, 404, { "cache-control": "no-store" });
   if (path === "/api/herdr/update") return json({ supported: false, phase: "idle", server_version: null, binary_version: null, stale: false, output: null, finished_at: null }, 200, { "cache-control": "no-store" });

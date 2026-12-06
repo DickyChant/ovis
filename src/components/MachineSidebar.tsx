@@ -12,6 +12,7 @@ import { AgentSidebar } from "./AgentSidebar.tsx";
 import { BotsLauncher } from "./BotsView.tsx";
 import { CanvasLauncher } from "./CanvasView.tsx";
 import { DshPortalLauncher } from "./DshPortal.tsx";
+import { PaseoPortalLauncher } from "./PaseoPortal.tsx";
 import { SidebarActivityProvider, type SidebarActivity } from "../lib/sidebarActivity.tsx";
 import { UsageMeters } from "./UsageMeters.tsx";
 import "./Machines.css";
@@ -48,6 +49,7 @@ export function MachineSidebar(props: Props) {
     <CanvasLauncher />
     {!props.watching && <BotsLauncher />}
     {!props.watching && <DshPortalLauncher />}
+    {!props.watching && <PaseoPortalLauncher />}
     <footer className="sidebar-footer">
       {/* browsers without an install prompt (iOS, plain HTTP) get the steps instead */}
       {!installed && <button className="btn btn-ghost sidebar-footer-action" aria-expanded={canInstall ? undefined : installHelpOpen} onClick={() => { if (canInstall) void install(); else setInstallHelpOpen(!installHelpOpen); }}><Download aria-hidden="true" />{t("Install app")}</button>}
